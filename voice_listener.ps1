@@ -24,7 +24,7 @@ try {
     $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(5)
     $recognizer.BabbleTimeout = [TimeSpan]::FromSeconds(2)
     $recognizer.add_SpeechRecognized({
-        param($sender, $eventArgs)
+        param($eventSource, $eventArgs)
 
         if ($script:paused -or [DateTime]::UtcNow -lt $script:acceptAfter -or $eventArgs.Result.Confidence -lt 0.45) {
             return

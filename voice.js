@@ -95,7 +95,7 @@ async function startListening(onUtterance) {
       rejectReady(error);
     }
   });
-  listener.once("exit", (code) => {
+  listener.once("close", (code) => {
     clearTimeout(timeout);
     stopping = true;
     if (!ready) {
