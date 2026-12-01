@@ -1,5 +1,5 @@
 param (
-    [int]$Seconds = 4,
+    [int]$Seconds = 3,
     [string]$OutFile = (Join-Path $PSScriptRoot "input.wav")
 )
 

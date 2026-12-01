@@ -1,10 +1,10 @@
 const {exec, execFile} = require('child_process');
 const bridge = require('./bridge.js');
 function runPS(psCommand) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const cleanCmd = psCommand.replace(/\n/g, ' ');
-        exec(`powershell -NoProfile -Command "${cleanCmd}"`, (err, stdout, stderr) => {
-            if (err) return resolve(`Error: ${stderr || err.message}`);
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cleanCmd], { windowsHide: true }, (err, stdout, stderr) => {
+            if (err) return reject(new Error(stderr.trim() || err.message));
             resolve(stdout.trim() || 'Done.');
         });
     });
@@ -56,8 +56,10 @@ async function openTarget(targetPath) {
     });
 }
 async function closeApp(appName) {
-    const cleanName = appName.replace('.exe', '');
-    return await runPS(`Stop-Process -Name '${cleanName}' -Force -ErrorAction SilentlyContinue; Write-Output 'Closed ${cleanName}'`);
+    const cleanName = appName.replace(/\.exe$/i, '');
+    const encodedName = Buffer.from(cleanName, 'utf8').toString('base64');
+    await runPS(`$name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedName}')); Stop-Process -Name $name -Force -ErrorAction Stop`);
+    return `Closed ${cleanName}`;
 }
 async function typeText(text) {
     // Escape special SendKeys characters (+, ^, %, ~, (, ), [, ])

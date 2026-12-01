@@ -1,16 +1,17 @@
 # JARVIS for My Own Computer (Nirfaa)
 
-Nirfaa is a Windows voice-controlled desktop assistant. It listens for a wake phrase, transcribes short microphone recordings with Google Gemini, sends recognized commands to a Gemini chat model, and can perform selected actions on the computer.
+Nirfaa is a Windows voice-controlled desktop assistant. It uses Windows speech recognition locally for continuous wake-word and command detection, then sends recognized commands to Google Gemini for conversation and selected computer actions.
 
 ## What it can do
 
-- Wake on a transcript containing **“Nirfaa”** or **“you up”** and return to standby when told **“go to sleep”** or **“standby.”**
+- Wake only when directly addressed with **“Hey Nirfaa”** and return to standby when told **“go to sleep”** or **“standby.”**
 - Open applications, files, folders, and URLs.
 - Search for files through the bundled C helper (`core.exe`, built from `core.c`).
 - Close applications, type text into the currently focused window, and run Windows shell commands.
 - Speak responses using Windows text-to-speech, preferring an installed female voice.
+- Use English-only speech recognition and responses.
 
-The assistant uses `gemini-3.5-transcribe` for speech-to-text, with **Nirfaa** as a custom vocabulary term, and `gemini-3.5-flash-lite` for conversation and tool selection. Windows PowerShell records microphone clips and handles speech synthesis and desktop actions.
+Windows' installed `en-US` speech recognizer handles speech locally and continuously. Gemini is used only after wake-up; the default chat model is `gemini-4-hydrogen`, which supports function calling and is designed for agentic workflows. Set `GEMINI_CHAT_MODEL` in `.env` to select another model your API key can access. Windows PowerShell hosts local recognition and speech synthesis.
 
 ## Requirements
 
@@ -37,35 +38,43 @@ The assistant uses `gemini-3.5-transcribe` for speech-to-text, with **Nirfaa** a
 3. Start Nirfaa from the project directory:
 
    ```powershell
-   node nirfaa.js
+   node .\nirfaa.js
    ```
 
-   You can also run `start_nirfaa.vbs` to launch it hidden. Use the terminal command when troubleshooting so you can see errors and transcription output.
+   To keep Nirfaa running without opening VS Code, run `.\start_nirfaa.vbs` to launch it hidden. To have it start automatically whenever you sign in to Windows, install a Startup shortcut once:
 
-4. Say **“Hey Nirfaa, you up?”**, wait for the greeting, then give a separate command. For example, **“Open Notepad.”** Say **“go to sleep”** to return to standby.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup_startup.ps1
+   ```
+
+   Nirfaa then runs in the background and listens for its wake phrase while you are signed in. To remove automatic startup, run `powershell -ExecutionPolicy Bypass -File .\setup_startup.ps1 -Remove`. Use `node .\nirfaa.js` in a terminal when troubleshooting so you can see errors and local recognition status.
+
+4. Say **“Hey Nirfaa”**, then give commands until you say **“go to sleep”** or **“standby.”** You can also combine wake-up and a command, for example **“Hey Nirfaa, open Notepad.”**
 
 ## Project files
 
 | File | Purpose |
 | --- | --- |
-| `nirfaa.js` | Main loop, wake/standby behavior, Gemini chat, and tool dispatch |
-| `voice.js` | Microphone recording orchestration, Gemini transcription, and Windows TTS |
-| `test.ps1` | Records a WAV microphone clip and reports recording errors |
+| `nirfaa.js` | Wake/standby behavior, Gemini chat, and tool dispatch |
+| `voice.js` | Local speech listener orchestration and Windows TTS |
+| `voice_listener.ps1` | Continuous Windows on-device speech recognition |
+| `test.ps1` | Records a WAV microphone clip for manual microphone testing |
 | `os_actions.js` | Opens targets and implements desktop actions |
 | `bridge.js` | Calls the C helper for file search |
 | `core.c` / `core.exe` | C file-search helper |
 | `start_nirfaa.vbs` | Hidden Windows launcher |
+| `setup_startup.ps1` | Installs or removes automatic startup at Windows sign-in |
 
 ## Recent improvements
 
-- Improved microphone error reporting and corrected the transcription request to use the Gemini speech-to-text API and its expected configuration format.
-- Added the assistant name to transcription vocabulary to improve wake-word recognition.
-- Aligned the chat model with the available fallback model after Gemini 3.6 returned temporary 503 errors.
+- Replaced cloud-polled three-second audio clips with continuous local speech recognition, reducing latency and keeping standby audio on the device.
+- Tightened wake-up to the explicit **“Hey Nirfaa”** phrase and made commands work in the active session until standby.
+- Upgraded conversation and tool selection to Gemini 4 Hydrogen by default.
 - Made application launching use Windows app/path handling, return promptly, and report failures instead of silently claiming success.
 - Made the launcher use its own folder and removed an automatic file-open test that ran when the C helper was imported.
 
 ## Notes
 
-- Audio is recorded in four-second clips and sent to Gemini for transcription; recognition pauses while each clip is transcribed. This is not continuous streaming, so speech during that pause may be missed.
-- The temporary `input.wav` is replaced on each listening cycle.
-- Voice clips and recognized commands are sent to Google Gemini. The `runShell` action can execute Windows shell commands, so use the assistant only on a trusted machine and protect the API key.
+- Standby audio is recognized locally by Windows and is not sent to Google or saved to a recording file. While awake, recognized commands and chat history are sent to Gemini; audio itself remains local.
+- Speech recognition is paused while Nirfaa speaks to avoid reacting to its own voice.
+- The `runShell` action can execute Windows shell commands. Use it only on a trusted machine and protect the API key.

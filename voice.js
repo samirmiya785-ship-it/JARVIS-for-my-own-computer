@@ -1,21 +1,12 @@
-require("dotenv").config();
-const { execFile } = require("child_process");
-const fs = require("fs");
 const path = require("path");
-const { GoogleGenAI } = require("@google/genai");
+const fs = require("fs");
+const { spawn, execFile } = require("child_process");
+const readline = require("readline");
 
-if (!process.env.GEMINI_API_KEY) {
-  throw new Error("GEMINI_API_KEY is missing. Add it to the .env file.");
-}
+const envPath = [path.join(__dirname, ".env"), path.join(__dirname, "..", ".env")].find(fs.existsSync);
+require("dotenv").config(envPath ? { path: envPath } : undefined);
+const LISTENER_SCRIPT = path.join(__dirname, "voice_listener.ps1");
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { apiVersion: "v1beta" },
-});
-const TEMP_AUDIO = path.join(__dirname, "input.wav");
-const REC_SCRIPT = path.join(__dirname, "test.ps1");
-
-// 1. Speak using Windows TTS, preferring a female voice when installed.
 function speak(text) {
   return new Promise((resolve) => {
     const cleanText = text.replace(/[*_#`]/g, "");
@@ -24,9 +15,16 @@ function speak(text) {
             Add-Type -AssemblyName System.Speech;
             $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedText}'));
             $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer;
-            $femaleVoice = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Gender -eq [System.Speech.Synthesis.VoiceGender]::Female } | Select-Object -First 1;
-            if ($femaleVoice) { $synth.SelectVoice($femaleVoice.VoiceInfo.Name); }
-            $synth.Rate = 1;
+            $englishVoices = $synth.GetInstalledVoices() | Where-Object {
+                $_.VoiceInfo.Culture.Name -like 'en-*'
+            };
+            $femaleVoice = $englishVoices | Where-Object {
+                $_.VoiceInfo.Gender -eq [System.Speech.Synthesis.VoiceGender]::Female
+            } | Select-Object -First 1;
+            $englishVoice = $femaleVoice;
+            if (-not $englishVoice) { $englishVoice = $englishVoices | Select-Object -First 1; }
+            if ($englishVoice) { $synth.SelectVoice($englishVoice.VoiceInfo.Name); }
+            $synth.Rate = 2;
             $synth.Speak($text);
         `.replace(/\n/g, " ");
 
@@ -39,68 +37,96 @@ function speak(text) {
   });
 }
 
-// 2. Record a short microphone clip.
-function recordAudio() {
-  return new Promise((resolve, reject) => {
-    if (fs.existsSync(TEMP_AUDIO)) fs.unlinkSync(TEMP_AUDIO);
+async function startListening(onUtterance) {
+  if (process.platform !== "win32") {
+    throw new Error("Continuous local speech recognition requires Windows.");
+  }
+  if (typeof onUtterance !== "function") {
+    throw new TypeError("An utterance handler is required.");
+  }
 
-    execFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", REC_SCRIPT, "-OutFile", TEMP_AUDIO], { cwd: __dirname, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr.trim() || stdout.trim() || error.message));
-        return;
-      }
-
-      try {
-        const { size } = fs.statSync(TEMP_AUDIO);
-        if (size <= 44) {
-          reject(new Error("The microphone recording is missing or empty."));
-          return;
-        }
-        resolve();
-      } catch (err) {
-        reject(err);
-      }
-    });
+  const listener = spawn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", LISTENER_SCRIPT],
+    { cwd: __dirname, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  const output = readline.createInterface({ input: listener.stdout, crlfDelay: Infinity });
+  let stderr = "";
+  let ready = false;
+  let stopping = false;
+  let intentionalStop = false;
+  let resolveReady;
+  let rejectReady;
+  const readyPromise = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
   });
-}
+  const timeout = setTimeout(() => {
+    rejectReady(new Error("Timed out while starting the local speech recognizer."));
+  }, 15000);
 
-async function transcribe(audioBytes) {
-  const response = await ai.interactions.create({
-    model: "gemini-3.5-transcribe",
-    input: [{ type: "audio", data: audioBytes, mime_type: "audio/wav" }],
-    generation_config: {
-      transcription_config: {
-        custom_vocabulary: ["Nirfaa"],
-      },
-    },
+  listener.stderr.setEncoding("utf8");
+  listener.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-4096);
   });
+  output.on("line", (line) => {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch (error) {
+      console.error("[Voice Error] Invalid listener output:", line);
+      return;
+    }
 
-  return response.output_text ? response.output_text.trim() : "";
-}
-
-// 3. Transcribe the recorded clip.
-async function listen() {
-  process.stdout.write(".");
+    if (event.type === "ready") {
+      ready = true;
+      clearTimeout(timeout);
+      console.log(`[Mic] Local speech recognition is ready (${event.culture}).`);
+      resolveReady();
+    } else if (event.type === "utterance" && typeof event.text === "string" && event.text.trim()) {
+      onUtterance(event.text.trim());
+    }
+  });
+  listener.once("error", (error) => {
+    clearTimeout(timeout);
+    if (ready) {
+      console.error("[Voice Error]:", error.message);
+    } else {
+      rejectReady(error);
+    }
+  });
+  listener.once("exit", (code) => {
+    clearTimeout(timeout);
+    stopping = true;
+    if (!ready) {
+      rejectReady(new Error(stderr.trim() || `Local speech recognizer exited with code ${code}.`));
+    } else if (!intentionalStop || code !== 0) {
+      console.error("[Voice Error]", stderr.trim() || `Local speech recognizer exited with code ${code}.`);
+    }
+  });
 
   try {
-    await recordAudio();
-    const audioBytes = fs.readFileSync(TEMP_AUDIO).toString("base64");
-    const transcript = await transcribe(audioBytes);
-    if (!transcript) {
-      console.log("\n[Mic] No transcript returned for this clip.");
-      return "";
-    }
-    if (transcript.toUpperCase() === "SILENCE") {
-      console.log("\n[Mic] No speech detected in this clip.");
-      return "";
-    }
-
-    console.log(`\n[Mic Debug] Heard: "${transcript}"`);
-    return transcript;
-  } catch (err) {
-    console.error("\n[Voice Error]:", err.message);
-    return "";
+    await readyPromise;
+  } catch (error) {
+    listener.kill();
+    throw error;
   }
+
+  return {
+    pause() {
+      if (!stopping) listener.stdin.write("pause\n");
+    },
+    resume() {
+      if (!stopping) listener.stdin.write("resume\n");
+    },
+    stop() {
+      if (!stopping) {
+        stopping = true;
+        intentionalStop = true;
+        listener.stdin.end("stop\n");
+      }
+    },
+  };
 }
 
-module.exports = { speak, listen };
+module.exports = { speak, startListening };
